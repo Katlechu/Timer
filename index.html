@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Intervall-Timer</title>
+<style>
+  :root{--bg:#000;--card:#1c1c1e;--txt:#fff;--sub:#8e8e93;--green:#30d158;--red:#ff453a;--orange:#ff9f0a}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;background:var(--bg);color:var(--txt);font-family:-apple-system,"SF Pro Display",system-ui,sans-serif;
+       min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:env(safe-area-inset-top) 20px 30px}
+  h1{font-size:20px;font-weight:600;margin:18px 0}
+  .picker{position:relative;display:flex;background:var(--card);border-radius:16px;width:100%;max-width:380px;height:180px;overflow:hidden}
+  .picker::before{content:"";position:absolute;left:8px;right:8px;top:72px;height:36px;background:rgba(120,120,128,.36);border-radius:9px;pointer-events:none}
+  .picker::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(var(--card),transparent 35%,transparent 65%,var(--card))}
+  .col{flex:1;overflow-y:scroll;scroll-snap-type:y mandatory;padding:72px 0;scrollbar-width:none;text-align:center;-webkit-overflow-scrolling:touch}
+  .col::-webkit-scrollbar{display:none}
+  .col div{height:36px;line-height:36px;font-size:22px;scroll-snap-align:center}
+  .lbl{position:absolute;top:72px;line-height:36px;font-size:15px;font-weight:600;z-index:2;pointer-events:none}
+  .btns{display:flex;gap:16px;margin:22px 0}
+  button{border:0;border-radius:50%;width:84px;height:84px;font-size:17px;font-weight:500;color:#fff;background:#333}
+  button.go{background:rgba(48,209,88,.25);color:var(--green)}
+  button.stop{background:rgba(255,69,58,.25);color:var(--red)}
+  button.pause{background:rgba(255,159,10,.25);color:var(--orange)}
+  #view{display:none;flex-direction:column;align-items:center;width:100%}
+  canvas{width:min(86vw,360px);height:min(86vw,360px)}
+  #digital{font-size:44px;font-weight:200;font-variant-numeric:tabular-nums;margin-top:6px}
+  #rounds{color:var(--sub);margin-top:4px}
+  .row{display:flex;align-items:center;gap:10px;color:var(--sub);margin-top:14px}
+  .sw{appearance:none;-webkit-appearance:none;width:51px;height:31px;background:#39393d;border-radius:16px;position:relative;transition:.2s}
+  .sw::after{content:"";position:absolute;top:2px;left:2px;width:27px;height:27px;border-radius:50%;background:#fff;transition:.2s}
+  .sw:checked{background:var(--green)}.sw:checked::after{left:22px}
+</style>
+</head>
+<body>
+<h1>Intervall-Timer</h1>
+
+<div id="setup" style="width:100%;max-width:380px;display:flex;flex-direction:column;align-items:center">
+  <div class="picker">
+    <div class="col" id="ph"></div><div class="col" id="pm"></div><div class="col" id="ps"></div>
+    <span class="lbl" style="left:22%">Std</span><span class="lbl" style="left:55%">Min</span><span class="lbl" style="left:88%">Sek</span>
+  </div>
+  <div class="row"><span>Automatisch neu starten</span><input type="checkbox" class="sw" id="auto" checked></div>
+  <div class="btns"><button class="go" id="start">Start</button></div>
+</div>
+
+<div id="view">
+  <canvas id="cv" width="720" height="720"></canvas>
+  <div id="digital">00:00:00</div>
+  <div id="rounds">Durchlauf 1</div>
+  <div class="btns">
+    <button class="stop" id="cancel">Ende</button>
+    <button class="pause" id="pause">Pause</button>
+  </div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+function fill(el,n,def){for(let i=0;i<n;i++){const d=document.createElement('div');d.textContent=String(i).padStart(2,'0');el.appendChild(d)}
+  el.scrollTop=def*36}
+fill($('ph'),24,0);fill($('pm'),60,1);fill($('ps'),60,0);
+const val=el=>Math.round(el.scrollTop/36);
+
+let total=0,endAt=0,remaining=0,running=false,paused=false,round=1,raf,ctx,wake;
+
+function beep(){
+  ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();
+  if(ctx.state==='suspended')ctx.resume();
+  [0,.3,.6].forEach(t=>{
+    const o=ctx.createOscillator(),g=ctx.createGain();
+    o.type='sine';o.frequency.value=880;o.connect(g);g.connect(ctx.destination);
+    const s=ctx.currentTime+t;
+    g.gain.setValueAtTime(0,s);g.gain.linearRampToValueAtTime(.6,s+.02);g.gain.exponentialRampToValueAtTime(.001,s+.22);
+    o.start(s);o.stop(s+.25);
+  });
+  if(navigator.vibrate)navigator.vibrate(200);
+}
+async function lock(){try{if(navigator.wakeLock)wake=await navigator.wakeLock.request('screen')}catch(e){}}
+function unlock(){try{wake&&wake.release()}catch(e){}}
+
+$('start').onclick=()=>{
+  total=(val($('ph'))*3600+val($('pm'))*60+val($('ps')))*1000;
+  if(total<=0)return;
+  ctx=ctx||new (window.AudioContext||window.webkitAudioContext)(); ctx.resume();
+  round=1;paused=false;running=true;
+  endAt=performance.now()+total;
+  $('setup').style.display='none';$('view').style.display='flex';
+  $('pause').textContent='Pause';
+  lock();cancelAnimationFrame(raf);tick();
+};
+$('cancel').onclick=()=>{running=false;cancelAnimationFrame(raf);unlock();$('view').style.display='none';$('setup').style.display='flex'};
+$('pause').onclick=()=>{
+  if(!paused){paused=true;remaining=endAt-performance.now();$('pause').textContent='Weiter'}
+  else{paused=false;endAt=performance.now()+remaining;$('pause').textContent='Pause';tick()}
+};
+
+function tick(){
+  if(!running||paused)return;
+  let left=endAt-performance.now();
+  if(left<=0){
+    beep();
+    if($('auto').checked){round++;endAt=performance.now()+total;left=total}
+    else{running=false;unlock();draw(0);return}
+  }
+  draw(left);
+  raf=requestAnimationFrame(tick);
+}
+
+const cv=$('cv'),c=cv.getContext('2d'),R=360;
+function draw(left){
+  const frac=total?left/total:0, secs=Math.ceil(left/1000);
+  const h=Math.floor(secs/3600),m=Math.floor(secs%3600/60),s=secs%60;
+  $('digital').textContent=[h,m,s].map(x=>String(x).padStart(2,'0')).join(':');
+  $('rounds').textContent='Durchlauf '+round;
+  c.clearRect(0,0,720,720);c.save();c.translate(R,R);
+  let g=c.createLinearGradient(-R,-R,R,R);g.addColorStop(0,'#d8d8dc');g.addColorStop(1,'#5a5a5e');
+  c.beginPath();c.arc(0,0,350,0,7);c.fillStyle=g;c.fill();
+  c.beginPath();c.arc(0,0,330,0,7);c.fillStyle='#f6f3ea';c.fill();
+  c.beginPath();c.moveTo(0,0);c.arc(0,0,300,-Math.PI/2,-Math.PI/2+2*Math.PI*frac);c.closePath();
+  c.fillStyle='rgba(255,69,58,.18)';c.fill();
+  c.fillStyle=c.strokeStyle='#111';c.textAlign='center';c.textBaseline='middle';
+  for(let i=0;i<60;i++){
+    c.save();c.rotate(i*Math.PI/30);
+    c.lineWidth=i%5?2:6;c.beginPath();c.moveTo(0,-318);c.lineTo(0,i%5?-300:-285);c.stroke();c.restore();
+  }
+  c.font='600 34px "Times New Roman",serif';
+  for(let i=1;i<=12;i++){const a=i*Math.PI/6;c.fillText(i*5%60||60,Math.sin(a)*245,-Math.cos(a)*245)}
+  c.save();c.translate(0,115);c.beginPath();c.arc(0,0,62,0,7);c.lineWidth=2;c.stroke();
+  for(let i=0;i<12;i++){c.save();c.rotate(i*Math.PI/6);c.beginPath();c.moveTo(0,-62);c.lineTo(0,-52);c.stroke();c.restore()}
+  const ma=(left/60000%60)/60*2*Math.PI;
+  c.rotate(ma);c.lineWidth=3;c.beginPath();c.moveTo(0,8);c.lineTo(0,-50);c.stroke();c.restore();
+  c.font='18px serif';c.fillText('REST',0,-100);
+  const sa=(left/1000%60)/60*2*Math.PI;
+  c.rotate(sa);c.strokeStyle=c.fillStyle='#d62b20';c.lineWidth=5;
+  c.beginPath();c.moveTo(0,40);c.lineTo(0,-295);c.stroke();
+  c.beginPath();c.arc(0,0,14,0,7);c.fill();
+  c.restore();
+}
+draw(0);
+</script>
+</body>
+</html>
